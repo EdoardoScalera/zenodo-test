@@ -5,6 +5,12 @@ on:
     # 00:05 UTC on the first day of every month
     - cron: "5 0 1 * *"
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Zenodo target"
+        type: choice
+        options: [sandbox, production]
+        default: sandbox
 
 permissions:
   contents: write
