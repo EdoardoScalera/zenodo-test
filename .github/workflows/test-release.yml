@@ -1,16 +1,17 @@
-name: Test automated release v2
+name: Monthly dataset release
 
 on:
   schedule:
-    - cron: "1,33,48,55 * * * *"
+    # 00:05 UTC on the first day of every month
+    - cron: "5 0 1 * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: test-release
-  cancel-in-progress: true
+  group: monthly-dataset-release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -22,19 +23,95 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set release tag
-        id: tag
+      - name: Set release tag and month
+        id: meta
         run: |
-          TAG="test-$(date -u +'%Y-%m-%d-%H%M')"
+          set -euo pipefail
+          FIRST="$(TZ=Europe/Helsinki date +%Y-%m-01)"
+          TAG="v$(TZ=Europe/Helsinki date -d "$FIRST - 1 month" +'%Y-%m')"
+          PREV_MONTH="$(TZ=Europe/Helsinki date -d "$FIRST - 1 month" +'%B %Y')"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prev_month=$PREV_MONTH" >> "$GITHUB_OUTPUT"
 
-      - name: Create test release
+      - name: Create release notes
+        env:
+          PREV_MONTH: ${{ steps.meta.outputs.prev_month }}
+        run: |
+          cat > RELEASE_NOTES.md <<EOF
+          ## Monthly PV dataset release — ${PREV_MONTH}
+
+          This release contains the validated dataset snapshot for ${PREV_MONTH}.
+
+          - Dataset licence: CC BY 4.0
+          - Source-code licence: MIT
+          EOF
+
+      - name: Package dataset
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+
+          zip -r "release/dataset_${TAG}.zip" dashboard_values.json test.ipynb README.md
+
+          cp RELEASE_NOTES.md CITATION.cff LICENSE LICENSE-MIT release/
+
+          # Checksums for the GitHub release only (not uploaded to Zenodo)
+          (cd release && sha256sum "dataset_${TAG}.zip" > SHA256SUMS.txt)
+
+      - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: "Test release ${{ steps.tag.outputs.tag }}"
-          body: |
-            Automated test release created every 15 minutes.
-            This release is for workflow testing only and is not connected to Zenodo.
-          prerelease: false
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "PV dataset ${{ steps.meta.outputs.tag }}"
+          body_path: RELEASE_NOTES.md
+          files: |
+            release/dataset_${{ steps.meta.outputs.tag }}.zip
+            release/SHA256SUMS.txt
+            release/RELEASE_NOTES.md
+            release/CITATION.cff
+            release/LICENSE
+            release/LICENSE-MIT
           draft: false
+          prerelease: false
+          generate_release_notes: false
+
+      - name: Upload new version to Zenodo
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          ZENODO_DEPOSITION_ID: ${{ vars.ZENODO_DEPOSITION_ID }}
+          ZENODO_API: https://zenodo.org/api   # use https://sandbox.zenodo.org/api for testing
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          AUTH="Authorization: Bearer ${ZENODO_TOKEN}"
+
+          # 1. Create a new version draft (inherits metadata and old files)
+          DRAFT_URL=$(curl -sf -X POST -H "$AUTH" \
+            "${ZENODO_API}/deposit/depositions/${ZENODO_DEPOSITION_ID}/actions/newversion" \
+            | jq -r '.links.latest_draft')
+          DRAFT=$(curl -sf -H "$AUTH" "$DRAFT_URL")
+          DEP_ID=$(echo "$DRAFT" | jq -r '.id')
+          BUCKET=$(echo "$DRAFT" | jq -r '.links.bucket')
+
+          # 2. Remove files carried over from the previous version
+          for FURL in $(echo "$DRAFT" | jq -r '.files[].links.self'); do
+            curl -sf -X DELETE -H "$AUTH" "$FURL"
+          done
+
+          # 3. Upload the dataset zip and the additional files
+          for F in "dataset_${TAG}.zip" RELEASE_NOTES.md CITATION.cff LICENSE LICENSE-MIT; do
+            curl -sf -H "$AUTH" --upload-file "release/${F}" "${BUCKET}/${F}"
+          done
+
+          # 4. Update version and publication date, keep the rest of the metadata
+          TODAY=$(date -u +%Y-%m-%d)
+          echo "$DRAFT" | jq --arg v "${TAG#v}" --arg d "$TODAY" \
+            '{metadata: (.metadata | .version=$v | .publication_date=$d)}' > meta.json
+          curl -sf -X PUT -H "$AUTH" -H "Content-Type: application/json" \
+            --data @meta.json "${ZENODO_API}/deposit/depositions/${DEP_ID}"
+
+          # 5. Publish
+          curl -sf -X POST -H "$AUTH" \
+            "${ZENODO_API}/deposit/depositions/${DEP_ID}/actions/publish"
