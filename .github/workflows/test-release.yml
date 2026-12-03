@@ -89,8 +89,8 @@ jobs:
           USE_SANDBOX: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'sandbox' }}
           PROD_TOKEN: ${{ secrets.ZENODO_TOKEN }}
           PROD_ID: ${{ vars.ZENODO_DEPOSITION_ID }}
-          SBX_TOKEN: ${{ secrets.ZENODO_SANDBOX_TOKEN }}
-          SBX_ID: ${{ vars.ZENODO_SANDBOX_DEPOSITION_ID }}
+          SBX_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          SBX_ID: ${{ vars.ZENODO_DEPOSITION_ID }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
