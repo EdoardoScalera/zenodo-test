@@ -105,6 +105,10 @@ jobs:
             ZENODO_DEPOSITION_ID=$PROD_ID
           fi
           AUTH="Authorization: Bearer ${ZENODO_TOKEN}"
+          if [ -z "${ZENODO_TOKEN}" ] || [ -z "${ZENODO_DEPOSITION_ID}" ]; then
+          echo "::error::Missing Zenodo token or deposition ID for this target. Check secret/variable names."
+          exit 1
+          fi
 
           api() {
             local out code
